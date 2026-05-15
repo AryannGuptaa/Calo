@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>Calo — Real-Time Call Dashboard</title>
+    <meta name="description" content="Plivo-powered bilingual IVR system with real-time SSE dashboard, OTP authentication, and call analytics."/>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            colors: {
+              brand: { DEFAULT:'#6366f1', light:'#818cf8', dark:'#4f46e5', glow:'rgba(99,102,241,0.15)' },
+              surface: { DEFAULT:'#0f1117', card:'#181b23', border:'#262a36', hover:'#1e2230' },
+              accent: { green:'#34d399', red:'#f87171', amber:'#fbbf24', sky:'#38bdf8' }
+            },
+            fontFamily: { sans: ['Inter','system-ui','sans-serif'] }
+          }
+        }
+      }
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com"/>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r134/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vanta@latest/dist/vanta.net.min.js"></script>
+    <style>
+      *{box-sizing:border-box}
+      body{font-family:'Inter',system-ui,sans-serif;background:#0f1117;color:#e2e8f0;margin:0}
+      ::-webkit-scrollbar{width:6px}
+      ::-webkit-scrollbar-track{background:#181b23}
+      ::-webkit-scrollbar-thumb{background:#363b4a;border-radius:3px}
+      @keyframes pulse-dot{0%,100%{opacity:1}50%{opacity:.4}}
+      .pulse-dot{animation:pulse-dot 2s ease infinite}
+      @keyframes slide-up{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+      .slide-up{animation:slide-up .35s ease}
+      @keyframes fade-out{from{opacity:1}to{opacity:0}}
+      .toast-exit{animation:fade-out .3s ease forwards}
+      .spinner{border:2px solid rgba(255,255,255,.2);border-top-color:#fff;border-radius:50%;width:14px;height:14px;animation:spin .6s linear infinite;display:inline-block}
+      @keyframes spin{to{transform:rotate(360deg)}}
+      .glass{background:rgba(24,27,35,.7);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.06)}
+      .glow-border{box-shadow:0 0 0 1px rgba(99,102,241,.25), 0 0 20px rgba(99,102,241,.08)}
+      .card-hover{transition:all .2s ease}
+      .card-hover:hover{border-color:rgba(99,102,241,.3);box-shadow:0 0 30px rgba(99,102,241,.06)}
+      input:focus{box-shadow:0 0 0 2px rgba(99,102,241,.3)}
+      #vanta-bg{position:fixed;top:0;left:0;width:100%;height:100%;z-index:0}
+    </style>
+</head>
+<body>
+<div id="vanta-bg"></div>
+<div id="root" style="position:relative;z-index:1"></div>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script>
+const {useState,useEffect,useRef,useCallback,createElement}=React;
+const e=createElement;
+function cn(...c){return c.filter(Boolean).join(' ')}
+function timeAgo(iso){if(!iso)return'';const s=Math.floor((Date.now()-new Date(iso).getTime())/1000);if(s<5)return'just now';if(s<60)return s+'s ago';if(s<3600)return Math.floor(s/60)+'m ago';return new Date(iso).toLocaleTimeString()}
+
+/* ── Vanta Init ───────────────────────────── */
+function useVanta(){
+  useEffect(()=>{
+    if(typeof VANTA==='undefined')return;
+    const fx=VANTA.NET({el:'#vanta-bg',mouseControls:true,touchControls:true,minHeight:200,minWidth:200,
+      scale:1,scaleMobile:1,color:0x6366f1,backgroundColor:0x0f1117,points:8,maxDistance:22,spacing:18,showDots:true});
+    return()=>{if(fx)fx.destroy()};
+  },[]);
+}
+
+/* ── Toast System ─────────────────────────── */
+let toastId=0;
+function ToastContainer({toasts,remove}){
+  return e('div',{className:'fixed top-5 right-5 z-50 flex flex-col gap-2.5 max-w-sm'},
+    toasts.map(t=>e('div',{key:t.id,className:cn('slide-up glass rounded-lg px-4 py-3 text-sm font-medium flex items-center gap-3',
+      t.type==='success'?'text-accent-green border-accent-green/20':'text-accent-red border-accent-red/20',
+      t.exiting&&'toast-exit')},
+      e('div',{className:cn('w-2 h-2 rounded-full flex-shrink-0',t.type==='success'?'bg-accent-green':'bg-accent-red')}),
+      e('span',{className:'flex-1 text-slate-200'},t.msg),
+      e('button',{onClick:()=>remove(t.id),className:'text-slate-500 hover:text-slate-300 text-lg leading-none'},'×')
+    ))
+  )
+}
+
+/* ── Health Badge ─────────────────────────── */
+function HealthBadge({health}){
+  const ok=health?.plivo_connected;
+  return e('div',{className:cn('flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border',
+    ok===true?'border-accent-green/20 text-accent-green bg-accent-green/5':ok===false?'border-accent-red/20 text-accent-red bg-accent-red/5':'border-surface-border text-slate-500')},
+    e('div',{className:cn('w-1.5 h-1.5 rounded-full',ok===true?'bg-accent-green pulse-dot':ok===false?'bg-accent-red':'bg-slate-500')}),
+    ok===true?'Connected':ok===false?'Disconnected':'Checking'
+  )
+}
+
+/* ── Phase Tracker ────────────────────────── */
+const PHASES=['Initiated','Answered','OTP','Authenticated','Menu','Completed'];
+function PhaseTracker({phase}){
+  const idx=PHASES.indexOf(phase);
+  return e('div',{className:'flex items-center gap-1'},
+    PHASES.map((p,i)=>e('div',{key:p,className:'flex items-center gap-1'},
+      e('div',{className:cn('flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all duration-300',
+        i<=idx?'bg-brand/15 text-brand-light border border-brand/25':'text-slate-500 border border-surface-border')},
+        i<idx&&e('svg',{className:'w-3 h-3',fill:'none',viewBox:'0 0 24 24',stroke:'currentColor',strokeWidth:2.5},
+          e('path',{strokeLinecap:'round',strokeLinejoin:'round',d:'M5 13l4 4L19 7'})),
+        p),
+      i<PHASES.length-1&&e('div',{className:cn('w-3 h-px',i<idx?'bg-brand/40':'bg-surface-border')})
+    ))
+  )
+}
+
+/* ── Event Types ──────────────────────────── */
+const EVT_META={
+  call_initiated:{label:'Call Initiated',color:'text-accent-sky',bg:'bg-accent-sky/10',dot:'bg-accent-sky'},
+  call_answered:{label:'Call Answered',color:'text-brand-light',bg:'bg-brand/10',dot:'bg-brand-light'},
+  otp_success:{label:'OTP Verified',color:'text-accent-green',bg:'bg-accent-green/10',dot:'bg-accent-green'},
+  otp_failed:{label:'OTP Failed',color:'text-accent-amber',bg:'bg-accent-amber/10',dot:'bg-accent-amber'},
+  locked:{label:'Account Locked',color:'text-accent-red',bg:'bg-accent-red/10',dot:'bg-accent-red'},
+  language_selected:{label:'Language Set',color:'text-brand-light',bg:'bg-brand/10',dot:'bg-brand-light'},
+  audio_played:{label:'Audio Played',color:'text-purple-400',bg:'bg-purple-400/10',dot:'bg-purple-400'},
+  transferred:{label:'Transferred',color:'text-brand-light',bg:'bg-brand/10',dot:'bg-brand-light'},
+  hangup:{label:'Call Ended',color:'text-slate-400',bg:'bg-slate-400/10',dot:'bg-slate-500'},
+};
+
+/* ── Call Flow Modal ──────────────────────── */
+function CallFlowModal({visible,onClose}){
+  if(!visible)return null;
+  const steps=[
+    {n:'1',t:'SMS OTP Sent',d:'Code delivered to caller via Plivo Messaging API'},
+    {n:'2',t:'Voice Call Placed',d:'Outbound call via Plivo Voice API'},
+    {n:'3',t:'OTP Verification',d:'4-digit code entry with 3-attempt lockout'},
+    {n:'4',t:'Language Selection',d:'English (Polly.Joanna) or Spanish (Polly.Lupe)'},
+    {n:'5',t:'Action Menu',d:'Play audio clip or transfer to live agent'},
+  ];
+  return e('div',{className:'fixed inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm',onClick:onClose},
+    e('div',{className:'glass rounded-2xl p-8 max-w-lg w-full mx-4 glow-border',onClick:ev=>ev.stopPropagation()},
+      e('div',{className:'flex items-center justify-between mb-6'},
+        e('h3',{className:'text-lg font-bold text-white'},'IVR Call Flow'),
+        e('button',{onClick:onClose,className:'text-slate-500 hover:text-white transition w-8 h-8 rounded-lg hover:bg-surface-hover flex items-center justify-center'},'×')
+      ),
+      e('div',{className:'space-y-1'},
+        steps.map((s,i)=>e('div',{key:i,className:'flex gap-4'},
+          e('div',{className:'flex flex-col items-center'},
+            e('div',{className:'w-8 h-8 rounded-lg bg-brand/15 border border-brand/25 flex items-center justify-center text-brand-light text-xs font-bold'},s.n),
+            i<steps.length-1&&e('div',{className:'w-px h-8 bg-surface-border'})
+          ),
+          e('div',{className:'pb-6'},
+            e('p',{className:'text-sm font-semibold text-white'},s.t),
+            e('p',{className:'text-xs text-slate-400 mt-0.5'},s.d)
+          )
+        ))
+      ),
+      e('div',{className:'flex flex-wrap gap-2 mt-2 pt-4 border-t border-surface-border'},
+        ['Voice + SMS 2FA','Polly TTS','3-Try Lockout','Real-time SSE','Bilingual'].map(f=>
+          e('span',{key:f,className:'px-2.5 py-1 rounded-md text-xs font-medium bg-brand/10 text-brand-light border border-brand/20'},f)
+        )
+      )
+    )
+  )
+}
+
+/* ── Event Timeline ───────────────────────── */
+function EventTimeline({events}){
+  if(!events.length)return e('div',{className:'text-center py-10 text-slate-500 text-sm'},'Waiting for call events...');
+  return e('div',{className:'space-y-1.5 max-h-64 overflow-y-auto pr-1'},
+    events.map((ev,i)=>{
+      const m=EVT_META[ev.type]||{label:ev.type,color:'text-slate-400',bg:'bg-slate-500/10',dot:'bg-slate-500'};
+      let detail='';
+      if(ev.type==='call_initiated'&&ev.sms_otp_sent)detail=' — SMS OTP sent';
+      if(ev.type==='otp_failed')detail=` — attempt ${ev.attempt||'?'}/3`;
+      if(ev.type==='language_selected')detail=` — ${ev.language==='es'?'Spanish':'English'}`;
+      return e('div',{key:i,className:'slide-up flex items-center gap-3 px-3 py-2.5 rounded-lg hover:bg-surface-hover transition'},
+        e('div',{className:cn('w-2 h-2 rounded-full flex-shrink-0',m.dot)}),
+        e('div',{className:'flex-1 min-w-0'},
+          e('span',{className:cn('text-sm font-medium',m.color)},m.label,
+            detail&&e('span',{className:'text-slate-500 font-normal'},detail))),
+        e('span',{className:'text-xs text-slate-600 flex-shrink-0'},timeAgo(ev.timestamp))
+      )
+    })
+  )
+}
+
+/* ── Status Pill ──────────────────────────── */
+function StatusPill({status}){
+  const map={completed:'bg-accent-green/10 text-accent-green border-accent-green/20',locked:'bg-accent-red/10 text-accent-red border-accent-red/20',
+    authenticated:'bg-accent-amber/10 text-accent-amber border-accent-amber/20',dropped:'bg-slate-500/10 text-slate-400 border-slate-500/20',
+    initiated:'bg-accent-sky/10 text-accent-sky border-accent-sky/20',answered:'bg-brand/10 text-brand-light border-brand/20'};
+  return e('span',{className:cn('px-2 py-0.5 rounded-md text-xs font-medium border',map[status]||'bg-surface-hover text-slate-400 border-surface-border')},status||'—')
+}
+
+/* ── Call History ─────────────────────────── */
+function CallHistory({calls,refresh}){
+  return e('div',{className:'glass rounded-xl border border-surface-border overflow-hidden card-hover'},
+    e('div',{className:'flex items-center justify-between px-5 py-4 border-b border-surface-border'},
+      e('h2',{className:'text-sm font-bold text-white tracking-wide uppercase'},'Call History'),
+      e('div',{className:'flex gap-2'},
+        e('button',{onClick:refresh,className:'text-xs px-3 py-1.5 rounded-lg border border-surface-border text-slate-400 hover:text-white hover:bg-surface-hover transition font-medium'},'Refresh'),
+        e('a',{href:'/calls/export',download:true,className:'text-xs px-3 py-1.5 rounded-lg border border-surface-border text-slate-400 hover:text-white hover:bg-surface-hover transition font-medium'},'Export'))
+    ),
+    calls.length===0
+      ?e('div',{className:'text-center py-14 text-slate-500'},e('p',{className:'text-sm'},'No calls yet'))
+      :e('div',{className:'overflow-x-auto'},
+        e('table',{className:'w-full text-sm'},
+          e('thead',null,e('tr',{className:'text-slate-500 text-xs uppercase tracking-wider border-b border-surface-border'},
+            ['Phone','Time','Status','Lang','Action','Tries'].map(h=>e('th',{key:h,className:'px-4 py-3 text-left font-semibold'},h)))),
+          e('tbody',null,
+            calls.map((c,i)=>e('tr',{key:c.call_uuid||i,className:'border-b border-surface-border/50 hover:bg-surface-hover transition'},
+              e('td',{className:'px-4 py-3 font-mono text-xs text-slate-300'},c.to_number),
+              e('td',{className:'px-4 py-3 text-slate-500 text-xs'},timeAgo(c.timestamp)),
+              e('td',{className:'px-4 py-3'},e(StatusPill,{status:c.status})),
+              e('td',{className:'px-4 py-3 text-xs text-slate-400'},c.language==='es'?'ES':c.language==='en'?'EN':'—'),
+              e('td',{className:'px-4 py-3 text-xs text-slate-400'},c.action||'—'),
+              e('td',{className:'px-4 py-3 text-xs text-slate-400'},c.attempts??0)
+            )))
+        ))
+  )
+}
+
+/* ── Main App ─────────────────────────────── */
+function App(){
+  const[phone,setPhone]=useState('');
+  const[loading,setLoading]=useState(false);
+  const[health,setHealth]=useState(null);
+  const[calls,setCalls]=useState([]);
+  const[events,setEvents]=useState([]);
+  const[activeUUID,setActiveUUID]=useState(null);
+  const[phase,setPhase]=useState('');
+  const[toasts,setToasts]=useState([]);
+  const[otpAttempt,setOtpAttempt]=useState(0);
+  const[showFlow,setShowFlow]=useState(false);
+  const[smsSent,setSmsSent]=useState(false);
+  const esRef=useRef(null);
+  useVanta();
+
+  const addToast=useCallback((msg,type='success')=>{
+    const id=++toastId;
+    setToasts(p=>[...p,{id,msg,type}]);
+    setTimeout(()=>setToasts(p=>p.map(t=>t.id===id?{...t,exiting:true}:t)),3500);
+    setTimeout(()=>setToasts(p=>p.filter(t=>t.id!==id)),3800);
+  },[]);
+  const removeToast=useCallback(id=>setToasts(p=>p.filter(t=>t.id!==id)),[]);
+
+  useEffect(()=>{
+    const check=()=>fetch('/health').then(r=>r.json()).then(setHealth).catch(()=>setHealth({plivo_connected:false}));
+    check();const iv=setInterval(check,10000);return()=>clearInterval(iv);
+  },[]);
+
+  const loadCalls=useCallback(()=>fetch('/calls').then(r=>r.json()).then(setCalls).catch(()=>{}),[]);
+  useEffect(()=>{loadCalls()},[loadCalls]);
+
+  useEffect(()=>{
+    let es;
+    function connect(){
+      es=new EventSource('/events');esRef.current=es;
+      es.onmessage=(msg)=>{
+        try{
+          const evt=JSON.parse(msg.data);
+          setEvents(p=>[evt,...p].slice(0,50));
+          if(evt.type==='call_initiated'){setActiveUUID(evt.call_uuid);setPhase('Initiated');setEvents([evt]);setOtpAttempt(0);setSmsSent(!!evt.sms_otp_sent)}
+          if(evt.type==='call_answered')setPhase('Answered');
+          if(evt.type==='otp_failed'){setPhase('OTP');setOtpAttempt(evt.attempt||0)}
+          if(evt.type==='otp_success'){setPhase('Authenticated');setOtpAttempt(0)}
+          if(evt.type==='language_selected')setPhase('Menu');
+          if(evt.type==='audio_played'||evt.type==='transferred')setPhase('Completed');
+          if(evt.type==='locked')setPhase('Completed');
+          if(evt.type==='hangup')loadCalls();
+        }catch(e){}
+      };
+      es.onerror=()=>{es.close();setTimeout(connect,3000)};
+    }
+    connect();
+    return()=>{if(esRef.current)esRef.current.close()};
+  },[loadCalls]);
+
+  const handleCall=async()=>{
+    if(!/^\+[1-9]\d{6,14}$/.test(phone.trim())){addToast('Invalid E.164 phone number','error');return}
+    setLoading(true);
+    try{
+      const res=await fetch('/call',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:phone.trim()})});
+      const data=await res.json();
+      if(data.error){addToast(data.error,'error')}
+      else{addToast(data.sms_otp?`Call initiated — ${data.sms_otp}`:`Call initiated`);setPhone('')}
+    }catch(err){addToast('Network error','error')}
+    setLoading(false);
+  };
+
+  const copyUUID=()=>{if(activeUUID){navigator.clipboard.writeText(activeUUID);addToast('UUID copied')}};
+
+  return e('div',{className:'max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6'},
+    e(ToastContainer,{toasts,remove:removeToast}),
+    e(CallFlowModal,{visible:showFlow,onClose:()=>setShowFlow(false)}),
+
+    // Header
+    e('header',{className:'flex flex-col items-center gap-4 mb-2'},
+      e('h1',{className:'text-4xl sm:text-5xl font-extrabold tracking-tight bg-gradient-to-r from-brand-light via-purple-400 to-brand bg-clip-text text-transparent'},'Calo'),
+      e('div',{className:'flex items-center gap-3'},
+        e('button',{onClick:()=>setShowFlow(true),className:'text-xs px-3 py-1.5 rounded-lg border border-surface-border text-slate-400 hover:text-white hover:bg-surface-hover transition font-medium'},'Call Flow'),
+        e(HealthBadge,{health}))
+    ),
+
+    // Call Card
+    e('div',{className:'glass rounded-xl border border-surface-border p-6 glow-border card-hover'},
+      e('div',{className:'flex items-center justify-between mb-5'},
+        e('h2',{className:'text-sm font-bold text-white tracking-wide uppercase'},'Make a Call'),
+        e('span',{className:'text-xs px-2.5 py-1 rounded-md bg-brand/10 text-brand-light border border-brand/20 font-medium'},'SMS + Voice 2FA')
+      ),
+      e('div',{className:'flex gap-3'},
+        e('input',{id:'phone-input',type:'tel',value:phone,onChange:ev=>setPhone(ev.target.value),
+          onKeyDown:ev=>{if(ev.key==='Enter')handleCall()},
+          placeholder:'+1 (XXX) XXX-XXXX',
+          className:'flex-1 px-4 py-3 rounded-lg bg-surface border border-surface-border text-sm font-mono text-white focus:outline-none focus:border-brand transition placeholder:text-slate-600'}),
+        e('button',{id:'call-btn',onClick:handleCall,disabled:loading,
+          className:cn('px-6 py-3 rounded-lg font-semibold text-sm text-white transition-all flex items-center gap-2',
+            loading?'bg-brand/50 cursor-wait':'bg-gradient-to-r from-brand to-brand-dark hover:shadow-lg hover:shadow-brand/25')},
+          loading&&e('span',{className:'spinner'}),
+          loading?'Calling...':'Initiate Call')
+      ),
+      e('p',{className:'text-xs text-slate-600 mt-2.5'},'OTP delivered via SMS, then verified on the voice call')
+    ),
+
+    // Two column
+    e('div',{className:'grid grid-cols-1 lg:grid-cols-2 gap-6'},
+      // Live Monitor
+      e('div',{className:'glass rounded-xl border border-surface-border p-6 card-hover'},
+        e('div',{className:'flex items-center justify-between mb-5'},
+          e('h2',{className:'text-sm font-bold text-white tracking-wide uppercase'},'Live Monitor'),
+          activeUUID&&e('button',{onClick:copyUUID,title:'Copy UUID',
+            className:'font-mono text-xs text-slate-500 hover:text-brand-light px-2 py-1 rounded-lg hover:bg-surface-hover transition truncate max-w-[180px]'},
+            activeUUID.slice(0,16)+'...')
+        ),
+        activeUUID?e('div',{className:'space-y-4'},
+          smsSent&&e('div',{className:'flex items-center gap-2 px-3 py-2 rounded-lg bg-brand/5 border border-brand/15'},
+            e('div',{className:'w-1.5 h-1.5 rounded-full bg-brand-light pulse-dot'}),
+            e('span',{className:'text-brand-light text-xs font-medium'},'OTP delivered via SMS — awaiting voice verification')
+          ),
+          e(PhaseTracker,{phase}),
+          otpAttempt>0&&otpAttempt<3&&e('div',{className:'flex items-center gap-2 px-3 py-2 rounded-lg bg-accent-amber/5 border border-accent-amber/15'},
+            e('div',{className:'w-1.5 h-1.5 rounded-full bg-accent-amber'}),
+            e('span',{className:'text-accent-amber text-xs font-medium'},'OTP Attempt '+otpAttempt+' / 3')
+          ),
+          e(EventTimeline,{events})
+        ):e('div',{className:'text-center py-14 text-slate-500'},
+          e('div',{className:'w-10 h-10 mx-auto mb-3 rounded-xl bg-surface-hover flex items-center justify-center'},
+            e('svg',{className:'w-5 h-5 text-slate-600',fill:'none',viewBox:'0 0 24 24',stroke:'currentColor',strokeWidth:1.5},
+              e('path',{strokeLinecap:'round',strokeLinejoin:'round',d:'M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z'}))),
+          e('p',{className:'text-sm'},'Initiate a call to see live updates'))
+      ),
+      e(CallHistory,{calls,refresh:loadCalls})
+    ),
+
+    // Footer
+    e('footer',{className:'pt-6 pb-10'})
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(e(App));
+</script>
+</body>
+</html>

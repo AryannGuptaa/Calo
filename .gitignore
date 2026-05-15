@@ -1,0 +1,10 @@
+﻿# Calo IVR ignores
+.env
+ivr.log
+calls.db
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.idea/
+.vscode/
