@@ -438,7 +438,7 @@ async def ivr_action(request: Request) -> Response:
         xml = f"""
             {speak(MESSAGES[lang]["hold"], lang)}
             <Dial>
-                <Number>+10000000000</Number>
+                <Number>+918031274121</Number>
             </Dial>
         """
         logging.info(f"[IVR ACTION DIAL XML] {xml}")
